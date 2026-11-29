@@ -94,12 +94,14 @@ fi
 
 pkgbase=linux-xanmod-bore-cjktty
 _major=7.3
-pkgver=${_major}.5
+pkgver=${_major}.6
 _branch="${_major%%.*}.x"
 xanmod=1
 # _sf_branch=edge
 _sf_branch=main
-_cjk_major=${pkgver}
+# cjktty patch version is independent of the kernel/XanMod version; bump it
+# separately when upstream bigshans/cjktty-patches publishes a new patch.
+_cjk_ver=7.3.5
 # CJK 32x32 font data patch (upstream bigshans/cjktty-patches, not versioned
 # alongside the kernel). Pinned to the last commit touching the file so the
 # 44 MiB download is reproducible.
@@ -132,7 +134,7 @@ fi
 options=('!strip' '!debug' '!lto')
 source=("https://cdn.kernel.org/pub/linux/kernel/v${_branch}/linux-${_major}.tar."{xz,sign}
         "patch-${pkgver}-xanmod${xanmod}.xz::https://downloads.sourceforge.net/project/xanmod/releases/${_sf_branch}/${pkgver}-xanmod${xanmod}/patch-${pkgver}-xanmod${xanmod}.xz"
-        "https://raw.githubusercontent.com/bigshans/cjktty-patches/master/v${_branch}/cjktty-${_cjk_major}.patch"
+        "https://raw.githubusercontent.com/bigshans/cjktty-patches/master/v${_branch}/cjktty-${_cjk_ver}.patch"
         "cjktty-add-cjk32x32-font-data.patch::https://raw.githubusercontent.com/bigshans/cjktty-patches/${_cjk_font_commit}/cjktty-add-cjk32x32-font-data.patch"
         "0001-bore-${pkgver}-${_bore_ver}.patch::https://raw.githubusercontent.com/firelzrd/bore-scheduler/${_bore_commit}/patches/testing/0001-linux7.3-rc2-bore-${_bore_ver}.patch"
         choose-gcc-optimization.sh)
@@ -144,7 +146,7 @@ validpgpkeys=(
 
 sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             'SKIP'
-            'e2f783e5c16e60e444a173eece3351674448eeae03a7d7c353e7bb8b14c9fb24'
+            '46925e2b2dc1db694a3aa6815df008947ab2e720d9183447a368f6f4b2024a9a'
             '49174ddbd1a80d19593240c2b782b8d5ce028c37a4f445ce40230fcba3f57680'
             'c648ff21f0a5714743bbae85d6c6e1ed2bf961b6bca976d4c6b4c8d3f6b2739f'
             '59349771e5cde001b5456b29b9d302f5dca9cdbe60beb43d1161a85b21c1a82d'
