@@ -94,7 +94,7 @@ fi
 
 pkgbase=linux-xanmod-bore-cjktty
 _major=7.3
-pkgver=${_major}.6
+pkgver=${_major}.7
 _branch="${_major%%.*}.x"
 xanmod=1
 # _sf_branch=edge
@@ -146,7 +146,7 @@ validpgpkeys=(
 
 sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             'SKIP'
-            '46925e2b2dc1db694a3aa6815df008947ab2e720d9183447a368f6f4b2024a9a'
+            '7a398b1282d4b769d6ae31347dd40b844a37d4a4f748a6a74f5b9096fe81676f'
             '49174ddbd1a80d19593240c2b782b8d5ce028c37a4f445ce40230fcba3f57680'
             'c648ff21f0a5714743bbae85d6c6e1ed2bf961b6bca976d4c6b4c8d3f6b2739f'
             '59349771e5cde001b5456b29b9d302f5dca9cdbe60beb43d1161a85b21c1a82d'
