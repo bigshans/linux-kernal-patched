@@ -94,7 +94,7 @@ fi
 
 pkgbase=linux-xanmod-bore-cjktty
 _major=7.3
-pkgver=${_major}.7
+pkgver=${_major}.10
 _branch="${_major%%.*}.x"
 xanmod=1
 # _sf_branch=edge
@@ -146,7 +146,7 @@ validpgpkeys=(
 
 sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             'SKIP'
-            '7a398b1282d4b769d6ae31347dd40b844a37d4a4f748a6a74f5b9096fe81676f'
+            'a671e372a81bb3fa6e527c354fa9723f8f677a8b43370962ef4ee970ddccd09d'
             '49174ddbd1a80d19593240c2b782b8d5ce028c37a4f445ce40230fcba3f57680'
             'c648ff21f0a5714743bbae85d6c6e1ed2bf961b6bca976d4c6b4c8d3f6b2739f'
             '59349771e5cde001b5456b29b9d302f5dca9cdbe60beb43d1161a85b21c1a82d'
@@ -167,20 +167,52 @@ prepare() {
   echo "${pkgbase#linux-xanmod}" > localversion.20-pkgname
 
   # Apply remaining patches (cjktty CJK console + BORE scheduler)
-  local src
+  local src patch_path
   for src in "${source[@]}"; do
     src="${src%%::*}"
     src="${src##*/}"
     [[ $src = *.patch ]] || continue
+    patch_path="../$src"
     if [[ $src == *bore* ]]; then
       # XanMod already sets sysctl_sched_tunable_scaling to SCHED_TUNABLESCALING_NONE,
       # while the pristine upstream BORE patch expects the upstream LOG default in its
       # context. Restore that line so the upstream patch applies cleanly; the patch's
       # #ifdef CONFIG_SCHED_BORE then selects NONE again for BORE builds.
       sed -i 's/^\(unsigned int sysctl_sched_tunable_scaling = \)SCHED_TUNABLESCALING_NONE;/\1SCHED_TUNABLESCALING_LOG;/' kernel/sched/fair.c
+
+      # XanMod 7.3.10 backported the upstream EEVDF fix that renames
+      # requeue_delayed_entity() to requeue_delayed_task() and drops the second
+      # (late) delayed-task requeue in enqueue_task_fair(). The upstream BORE
+      # patch is still generated against vanilla 7.3, so those hunks conflict
+      # (and the middle hunk gets fuzz-applied with an undefined `flags`).
+      # Rebase the patch on the fly in a temp copy: rename the identifier and
+      # drop the hunk touching the now-removed `if (se->on_rq && se->sched_delayed)`.
+      if grep -q 'requeue_delayed_task(' kernel/sched/fair.c; then
+        patch_path=$(mktemp)
+        awk '
+          function flush() {
+            if (buf != "") { if (!drop) printf "%s", buf; buf = ""; drop = 0; inhunk = 0 }
+          }
+          /^@@ / {
+            flush(); inhunk = 1
+            line = $0; gsub(/requeue_delayed_entity/, "requeue_delayed_task", line)
+            buf = line ORS; next
+          }
+          /^diff --git / { flush(); print; next }
+          {
+            if (inhunk) {
+              line = $0; gsub(/requeue_delayed_entity/, "requeue_delayed_task", line)
+              if (line ~ /if \(se->on_rq && se->sched_delayed\)/) drop = 1
+              buf = buf line ORS
+            } else print
+          }
+          END { flush() }
+        ' "../$src" > "$patch_path"
+      fi
     fi
     msg2 "Applying patch $src..."
-    patch -Np1 --no-backup-if-mismatch < "../$src"
+    patch -Np1 --no-backup-if-mismatch < "$patch_path"
+    [[ $patch_path == ../* ]] || rm -f "$patch_path"
     msg2 "$src patched"
   done
 

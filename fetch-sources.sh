@@ -1,84 +1,112 @@
 #!/usr/bin/env bash
 #
-# Fetch this PKGBUILD's remote sources with multiple mirror fallbacks and
-# sha256 verification. Files are written next to this script (makepkg's SRCDEST
-# default), so a later `makepkg` will reuse them without downloading.
+# Fetch this PKGBUILD's remote sources with mirror fallbacks and sha256
+# verification. Versions, filenames, URLs and checksums are all read straight
+# from PKGBUILD (source[] / sha256sums[]), so a pkgver bump needs no edits here.
+# Files are written next to this script (makepkg's SRCDEST default), so a later
+# `makepkg` will reuse them without downloading.
 #
-# Keep the version/shas below in sync when bumping pkgver. curl honours
-# https_proxy / all_proxy from the environment.
+# curl honours https_proxy / all_proxy from the environment.
 #
 set -euo pipefail
 cd "$(dirname "$0")"
 
-fetch() {
-  local name=$1 want=$2; shift 2
-  local dest="./$name" tmp got u
+# Pull source[] and sha256sums[] out of the PKGBUILD. Sourcing it in a subshell
+# only evaluates the assignment section; the rest is function definitions.
+eval "$(bash -c '
+  source ./PKGBUILD >/dev/null
+  printf "sources=(%s)\n" "$(printf "%q " "${source[@]}")"
+  printf "sums=(%s)\n"    "$(printf "%q " "${sha256sums[@]}")"
+')"
 
-  if [[ -f $dest ]] && [[ "$(sha256sum "$dest" | cut -d' ' -f1)" == "$want" ]]; then
-    printf 'ok   %-28s (cached)\n' "$name"
-    return 0
+if [[ ${#sources[@]} -ne ${#sums[@]} ]]; then
+  printf 'PKGBUILD: source[] (%d) and sha256sums[] (%d) length mismatch\n' \
+    "${#sources[@]}" "${#sums[@]}" >&2
+  exit 1
+fi
+
+# Expand one upstream URL into a list of mirrors to try, in order.
+mirrors() {
+  local url=$1 rest proj path user repo ref m
+
+  printf '%s\n' "$url"
+
+  case $url in
+    https://cdn.kernel.org/*)
+      printf '%s\n' "${url/cdn.kernel.org/mirrors.edge.kernel.org}"
+      ;;
+    https://downloads.sourceforge.net/project/*)
+      rest=${url#https://downloads.sourceforge.net/project/}
+      proj=${rest%%/*}
+      path=${rest#*/}
+      for m in master netix versaweb cytranet; do
+        printf 'https://%s.dl.sourceforge.net/project/%s\n' "$m" "$rest"
+      done
+      printf 'https://sourceforge.net/projects/%s/files/%s/download\n' "$proj" "$path"
+      ;;
+    https://raw.githubusercontent.com/*)
+      rest=${url#https://raw.githubusercontent.com/}
+      user=${rest%%/*}; rest=${rest#*/}
+      repo=${rest%%/*}; rest=${rest#*/}
+      ref=${rest%%/*};  path=${rest#*/}
+      printf 'https://github.com/%s/%s/raw/%s/%s\n' "$user" "$repo" "$ref" "$path"
+      printf 'https://cdn.jsdelivr.net/gh/%s/%s@%s/%s\n' "$user" "$repo" "$ref" "$path"
+      ;;
+  esac
+}
+
+for i in "${!sources[@]}"; do
+  entry=${sources[i]}
+  want=${sums[i]}
+
+  if [[ $entry == *::* ]]; then
+    name=${entry%%::*}
+    url=${entry#*::}
+  else
+    name=${entry##*/}
+    url=$entry
+  fi
+
+  # local sources (e.g. choose-gcc-optimization.sh) and PGP-only entries
+  # (sha256sums=SKIP) are not something curl can verify
+  [[ $want == SKIP ]] && continue
+  [[ $url == http* ]] || continue
+
+  dest="./$name"
+
+  if [[ -f $dest && "$(sha256sum "$dest" | cut -d' ' -f1)" == "$want" ]]; then
+    printf 'ok   %-44s (cached)\n' "$name"
+    continue
   fi
 
   # offline fallback: backup/ survives `make purge` and is sha256-verified too
-  if [[ -f "backup/$name" ]] && [[ "$(sha256sum "backup/$name" | cut -d' ' -f1)" == "$want" ]]; then
+  if [[ -f "backup/$name" && "$(sha256sum "backup/$name" | cut -d' ' -f1)" == "$want" ]]; then
     cp -f "backup/$name" "$dest"
-    printf 'ok   %-28s (restored from backup/)\n' "$name"
-    return 0
+    printf 'ok   %-44s (restored from backup/)\n' "$name"
+    continue
   fi
 
   tmp=$(mktemp)
-  for u in "$@"; do
-    printf 'try  %-28s <- %s\n' "$name" "$u"
+  got_ok=0
+  while IFS= read -r u; do
+    printf 'try  %-44s <- %s\n' "$name" "$u"
     if curl -fSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$tmp" "$u" 2>/dev/null; then
       got=$(sha256sum "$tmp" | cut -d' ' -f1)
-      if [[ "$got" == "$want" ]]; then
+      if [[ $got == "$want" ]]; then
         mv -f "$tmp" "$dest"
-        printf 'ok   %-28s\n' "$name"
-        return 0
+        printf 'ok   %-44s\n' "$name"
+        got_ok=1
+        break
       fi
-      printf 'warn %-28s sha mismatch: %s\n' "$name" "$got"
+      printf 'warn %-44s sha mismatch: %s\n' "$name" "$got"
     fi
-  done
-  rm -f "$tmp"
-  printf 'FAIL %-28s (all mirrors failed)\n' "$name" >&2
-  return 1
-}
+  done < <(mirrors "$url")
 
-# Linux 7.3 tarball
-fetch linux-7.3.tar.xz \
-  87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953 \
-  https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.tar.xz \
-  https://mirrors.edge.kernel.org/pub/linux/kernel/v7.x/linux-7.3.tar.xz
-
-# XanMod 7.3.6 patch (SourceForge mirrors rotate; try several)
-fetch patch-7.3.6-xanmod1.xz \
-  46925e2b2dc1db694a3aa6815df008947ab2e720d9183447a368f6f4b2024a9a \
-  https://downloads.sourceforge.net/project/xanmod/releases/main/7.3.6-xanmod1/patch-7.3.6-xanmod1.xz \
-  https://master.dl.sourceforge.net/project/xanmod/releases/main/7.3.6-xanmod1/patch-7.3.6-xanmod1.xz \
-  https://netix.dl.sourceforge.net/project/xanmod/releases/main/7.3.6-xanmod1/patch-7.3.6-xanmod1.xz \
-  https://versaweb.dl.sourceforge.net/project/xanmod/releases/main/7.3.6-xanmod1/patch-7.3.6-xanmod1.xz \
-  https://cytranet.dl.sourceforge.net/project/xanmod/releases/main/7.3.6-xanmod1/patch-7.3.6-xanmod1.xz \
-  https://sourceforge.net/projects/xanmod/files/releases/main/7.3.6-xanmod1/patch-7.3.6-xanmod1.xz/download
-
-# cjktty CJK console patch (independent of the kernel/XanMod version)
-cjktty_ver=7.3.5
-fetch "cjktty-${cjktty_ver}.patch" \
-  49174ddbd1a80d19593240c2b782b8d5ce028c37a4f445ce40230fcba3f57680 \
-  "https://raw.githubusercontent.com/bigshans/cjktty-patches/master/v7.x/cjktty-${cjktty_ver}.patch" \
-  "https://cdn.jsdelivr.net/gh/bigshans/cjktty-patches@master/v7.x/cjktty-${cjktty_ver}.patch" \
-  "https://github.com/bigshans/cjktty-patches/raw/master/v7.x/cjktty-${cjktty_ver}.patch"
-
-# cjktty CJK 32x32 font data (same upstream repo, unversioned file pinned by commit)
-# No jsDelivr mirror here: it rejects files larger than 20 MiB.
-fetch cjktty-add-cjk32x32-font-data.patch \
-  c648ff21f0a5714743bbae85d6c6e1ed2bf961b6bca976d4c6b4c8d3f6b2739f \
-  https://raw.githubusercontent.com/bigshans/cjktty-patches/b43d618da6d6536338761a5fc7c9c377c318fb9e/cjktty-add-cjk32x32-font-data.patch \
-  https://github.com/bigshans/cjktty-patches/raw/b43d618da6d6536338761a5fc7c9c377c318fb9e/cjktty-add-cjk32x32-font-data.patch
-
-# BORE scheduler patch (pinned to a commit)
-fetch 0001-bore-7.3.6-7.0.1.patch \
-  59349771e5cde001b5456b29b9d302f5dca9cdbe60beb43d1161a85b21c1a82d \
-  https://raw.githubusercontent.com/firelzrd/bore-scheduler/715ea6fe8192ada3a0de6deb7015571bc638b5cc/patches/testing/0001-linux7.3-rc2-bore-7.0.1.patch \
-  https://cdn.jsdelivr.net/gh/firelzrd/bore-scheduler@715ea6fe8192ada3a0de6deb7015571bc638b5cc/patches/testing/0001-linux7.3-rc2-bore-7.0.1.patch
+  if [[ $got_ok -ne 1 ]]; then
+    rm -f "$tmp"
+    printf 'FAIL %-44s (all mirrors failed)\n' "$name" >&2
+    exit 1
+  fi
+done
 
 printf '\nAll sources verified.\n'
