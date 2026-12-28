@@ -94,7 +94,7 @@ fi
 
 pkgbase=linux-xanmod-bore-cjktty
 _major=7.3
-pkgver=${_major}.10
+pkgver=${_major}.11
 _branch="${_major%%.*}.x"
 xanmod=1
 # _sf_branch=edge
@@ -107,9 +107,12 @@ _cjk_ver=7.3.5
 # 44 MiB download is reproducible.
 _cjk_font_commit=b43d618da6d6536338761a5fc7c9c377c318fb9e
 # BORE scheduler patch (upstream firelzrd). Versioned on purpose: stale copies
-# are never silently reused across kernel or BORE bumps.
-_bore_ver=7.0.1
-_bore_commit=715ea6fe8192ada3a0de6deb7015571bc638b5cc
+# are never silently reused across kernel or BORE bumps. _bore_base is the 7.3.x
+# kernel the upstream patch is generated against (it already includes the EEVDF
+# fixes XanMod ships, so no patch rebasing is needed).
+_bore_ver=7.1.0r2
+_bore_commit=09d41733c49af7eaa1709e4cff32166b8097af29
+_bore_base=7.3.10
 pkgrel=${xanmod}
 pkgdesc='Linux Xanmod'
 url="http://www.xanmod.org/"
@@ -136,7 +139,7 @@ source=("https://cdn.kernel.org/pub/linux/kernel/v${_branch}/linux-${_major}.tar
         "patch-${pkgver}-xanmod${xanmod}.xz::https://downloads.sourceforge.net/project/xanmod/releases/${_sf_branch}/${pkgver}-xanmod${xanmod}/patch-${pkgver}-xanmod${xanmod}.xz"
         "https://raw.githubusercontent.com/bigshans/cjktty-patches/master/v${_branch}/cjktty-${_cjk_ver}.patch"
         "cjktty-add-cjk32x32-font-data.patch::https://raw.githubusercontent.com/bigshans/cjktty-patches/${_cjk_font_commit}/cjktty-add-cjk32x32-font-data.patch"
-        "0001-bore-${pkgver}-${_bore_ver}.patch::https://raw.githubusercontent.com/firelzrd/bore-scheduler/${_bore_commit}/patches/testing/0001-linux7.3-rc2-bore-${_bore_ver}.patch"
+        "0001-bore-${pkgver}-${_bore_ver}.patch::https://raw.githubusercontent.com/firelzrd/bore-scheduler/${_bore_commit}/patches/testing/0001-linux${_bore_base}-bore-${_bore_ver}.patch"
         choose-gcc-optimization.sh)
 
 validpgpkeys=(
@@ -146,10 +149,10 @@ validpgpkeys=(
 
 sha256sums=('87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953'
             'SKIP'
-            'a671e372a81bb3fa6e527c354fa9723f8f677a8b43370962ef4ee970ddccd09d'
+            'd597b72be4aefb061c69ff6c3b762a9028e253d3eb6d372ba163a87265ba5b39'
             '49174ddbd1a80d19593240c2b782b8d5ce028c37a4f445ce40230fcba3f57680'
             'c648ff21f0a5714743bbae85d6c6e1ed2bf961b6bca976d4c6b4c8d3f6b2739f'
-            '59349771e5cde001b5456b29b9d302f5dca9cdbe60beb43d1161a85b21c1a82d'
+            '8cf3a107a040c47692c2836e71c914268d352f091b13ba207ede575c8bd77315'
             '1ac18cad2578df4a70f9346f7c6fccbb62f042a0ee0594817fdef9f2704904ee')
 
 export KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-archlinux}
@@ -177,42 +180,13 @@ prepare() {
       # XanMod already sets sysctl_sched_tunable_scaling to SCHED_TUNABLESCALING_NONE,
       # while the pristine upstream BORE patch expects the upstream LOG default in its
       # context. Restore that line so the upstream patch applies cleanly; the patch's
-      # #ifdef CONFIG_SCHED_BORE then selects NONE again for BORE builds.
+      # #ifdef CONFIG_SCHED_BORE then selects NONE again for BORE builds. This is the
+      # only conflict: the upstream patch is generated against 7.3.10, which already
+      # has XanMod's EEVDF/requeue_delayed_task() backports.
       sed -i 's/^\(unsigned int sysctl_sched_tunable_scaling = \)SCHED_TUNABLESCALING_NONE;/\1SCHED_TUNABLESCALING_LOG;/' kernel/sched/fair.c
-
-      # XanMod 7.3.10 backported the upstream EEVDF fix that renames
-      # requeue_delayed_entity() to requeue_delayed_task() and drops the second
-      # (late) delayed-task requeue in enqueue_task_fair(). The upstream BORE
-      # patch is still generated against vanilla 7.3, so those hunks conflict
-      # (and the middle hunk gets fuzz-applied with an undefined `flags`).
-      # Rebase the patch on the fly in a temp copy: rename the identifier and
-      # drop the hunk touching the now-removed `if (se->on_rq && se->sched_delayed)`.
-      if grep -q 'requeue_delayed_task(' kernel/sched/fair.c; then
-        patch_path=$(mktemp)
-        awk '
-          function flush() {
-            if (buf != "") { if (!drop) printf "%s", buf; buf = ""; drop = 0; inhunk = 0 }
-          }
-          /^@@ / {
-            flush(); inhunk = 1
-            line = $0; gsub(/requeue_delayed_entity/, "requeue_delayed_task", line)
-            buf = line ORS; next
-          }
-          /^diff --git / { flush(); print; next }
-          {
-            if (inhunk) {
-              line = $0; gsub(/requeue_delayed_entity/, "requeue_delayed_task", line)
-              if (line ~ /if \(se->on_rq && se->sched_delayed\)/) drop = 1
-              buf = buf line ORS
-            } else print
-          }
-          END { flush() }
-        ' "../$src" > "$patch_path"
-      fi
     fi
     msg2 "Applying patch $src..."
     patch -Np1 --no-backup-if-mismatch < "$patch_path"
-    [[ $patch_path == ../* ]] || rm -f "$patch_path"
     msg2 "$src patched"
   done
 
